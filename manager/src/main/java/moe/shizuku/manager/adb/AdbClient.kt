@@ -22,6 +22,7 @@ import java.io.DataOutputStream
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 
 private const val TAG = "AdbClient"
@@ -58,14 +59,29 @@ class AdbClient(private val host: String, private val port: Int, private val key
 
             val sslContext = key.sslContext
             tlsSocket = sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
-            tlsSocket.startHandshake()
-            Log.d(TAG, "Handshake succeeded.")
+            try {
+                tlsSocket.startHandshake()
+                Log.d(TAG, "Handshake succeeded.")
 
-            tlsInputStream = DataInputStream(tlsSocket.inputStream)
-            tlsOutputStream = DataOutputStream(tlsSocket.outputStream)
-            useTls = true
+                tlsInputStream = DataInputStream(tlsSocket.inputStream)
+                tlsOutputStream = DataOutputStream(tlsSocket.outputStream)
+                useTls = true
 
-            message = read()
+                message = read()
+            } catch (e: SSLException) {
+                // In TLS 1.3 the peer's certificate alert is only delivered on the first read
+                // after the handshake, so adbd rejecting our client certificate surfaces here as
+                // SSLV3_ALERT_CERTIFICATE_UNKNOWN. This means the RSA key adbd has authorized no
+                // longer matches the certificate we present -- typically because a system update
+                // (Android 14+ shipped the CVE-2026-0073 adbd hardening that requires an exact key
+                // match) invalidated the previously paired key. The device has to be paired again.
+                Log.e(TAG, "TLS handshake with adbd failed", e)
+                throw AdbException(
+                    "adbd rejected the TLS certificate (${e.message}). " +
+                        "Turn Wireless debugging off and on, then pair this device with Shizuku again.",
+                    e
+                )
+            }
         } else if (message.command == A_AUTH) {
             if (message.command != A_AUTH && message.arg0 != ADB_AUTH_TOKEN) error("not A_AUTH ADB_AUTH_TOKEN")
             write(A_AUTH, ADB_AUTH_SIGNATURE, 0, key.sign(message.data))

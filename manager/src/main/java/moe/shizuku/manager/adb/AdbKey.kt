@@ -185,10 +185,14 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
 
             override fun chooseClientAlias(keyTypes: Array<out String>, issuers: Array<out Principal>?, socket: Socket?): String? {
                 Log.d(TAG, "chooseClientAlias: keyType=${keyTypes.contentToString()}, issuers=${issuers?.contentToString()}")
-                for (keyType in keyTypes) {
-                    if (keyType == "RSA") return alias
-                }
-                return null
+                // We only have a single RSA client identity, and adbd authenticates it against
+                // the RSA key that was exchanged during pairing. On newer Android/Conscrypt the
+                // TLS 1.3 CertificateRequest can make the JSSE stack pass key-type strings that
+                // are derived from signature schemes (e.g. "RSASSA-PSS") rather than the bare
+                // "RSA". Returning null in that case sends an empty Certificate message, which
+                // adbd rejects with an SSLV3_ALERT_CERTIFICATE_UNKNOWN alert. Always offer our
+                // alias so the client certificate is presented regardless of the key-type string.
+                return alias
             }
 
             override fun getCertificateChain(alias: String?): Array<X509Certificate>? {
